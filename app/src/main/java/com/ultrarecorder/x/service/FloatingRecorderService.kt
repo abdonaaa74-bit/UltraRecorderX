@@ -102,8 +102,19 @@ class FloatingRecorderService : Service() {
             setPadding((8 * density).toInt(), 0, 0, 0)
         }
 
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding((10 * density).toInt(), 0, (2 * density).toInt(), 0)
+            setOnClickListener {
+                stopSelf()
+            }
+        }
+
         container.addView(dot)
         container.addView(label)
+        container.addView(closeBtn)
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY

@@ -165,7 +165,6 @@ class ScreenRecordService : Service() {
                 setInteger(MediaFormat.KEY_BIT_RATE, settings.bitrateMbps * 1_000_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, settings.fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             }
 
             val vEncoder = MediaCodec.createEncoderByType(settings.codec.mimeType)
@@ -174,10 +173,10 @@ class ScreenRecordService : Service() {
             vEncoder.start()
             videoEncoder = vEncoder
 
-            // Audio Encoder (if enabled)
-            val useAudio = settings.audioSource != AudioSourceType.NONE
+            // Audio Encoder (only if enabled AND AudioRecord initializes)
+            var useAudio = settings.audioSource != AudioSourceType.NONE
             if (useAudio) {
-                setupAudioPipeline(settings, projection)
+                useAudio = setupAudioPipeline(settings, projection)
             }
 
             virtualDisplay = projection.createVirtualDisplay(
@@ -246,11 +245,67 @@ class ScreenRecordService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun setupAudioPipeline(settings: RecorderSettings, projection: MediaProjection) {
+    private fun setupAudioPipeline(settings: RecorderSettings, projection: MediaProjection): Boolean {
         val sampleRate = settings.audioSampleRate
         val channelConfig = AudioFormat.CHANNEL_IN_STEREO
         val audioFormat = AudioFormat.ENCODING_PCM_16BIT
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat).coerceAtLeast(4096)
+
+        val needMic = settings.audioSource == AudioSourceType.MIC ||
+            settings.audioSource == AudioSourceType.INTERNAL_AND_MIC
+        val needInternal = (settings.audioSource == AudioSourceType.INTERNAL ||
+            settings.audioSource == AudioSourceType.INTERNAL_AND_MIC) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        if (needMic) {
+            val rec = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    channelConfig,
+                    audioFormat,
+                    minBuf * 2
+                )
+            }.getOrNull()
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                rec.startRecording()
+                micRecord = rec
+            } else {
+                rec?.release()
+            }
+        }
+
+        if (needInternal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rec = runCatching {
+                val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .build()
+
+                AudioRecord.Builder()
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(audioFormat)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(channelConfig)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setAudioPlaybackCaptureConfig(playbackConfig)
+                    .build()
+            }.getOrNull()
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                rec.startRecording()
+                internalRecord = rec
+            } else {
+                rec?.release()
+            }
+        }
+
+        if (micRecord == null && internalRecord == null) {
+            return false
+        }
 
         val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 2).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -262,43 +317,6 @@ class ScreenRecordService : Service() {
         aEncoder.configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         aEncoder.start()
         audioEncoder = aEncoder
-
-        val needMic = settings.audioSource == AudioSourceType.MIC ||
-            settings.audioSource == AudioSourceType.INTERNAL_AND_MIC
-        val needInternal = (settings.audioSource == AudioSourceType.INTERNAL ||
-            settings.audioSource == AudioSourceType.INTERNAL_AND_MIC) &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-
-        if (needMic) {
-            micRecord = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                channelConfig,
-                audioFormat,
-                minBuf * 2
-            ).apply { startRecording() }
-        }
-
-        if (needInternal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
-                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                .build()
-
-            internalRecord = AudioRecord.Builder()
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(audioFormat)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(channelConfig)
-                        .build()
-                )
-                .setBufferSizeInBytes(minBuf * 2)
-                .setAudioPlaybackCaptureConfig(playbackConfig)
-                .build()
-                .apply { startRecording() }
-        }
 
         audioJob = serviceScope.launch(Dispatchers.IO) {
             val bufferSize = 2048
@@ -344,6 +362,7 @@ class ScreenRecordService : Service() {
                 drainEncoder(aEncoder, bufferInfo, isVideo = false, hasAudio = true)
             }
         }
+        return true
     }
 
     private fun startVideoDrainLoop(vEncoder: MediaCodec, hasAudio: Boolean) {
