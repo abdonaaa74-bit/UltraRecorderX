@@ -104,11 +104,14 @@ class FloatingRecorderService : Service() {
 
         val closeBtn = TextView(this).apply {
             text = "✕"
-            setTextColor(Color.parseColor("#B0BEC5"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding((10 * density).toInt(), 0, (2 * density).toInt(), 0)
-            setOnClickListener {
-                stopSelf()
+            setTextColor(Color.parseColor("#FF2E54"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setPadding((12 * density).toInt(), (4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt())
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_UP) {
+                    stopSelf()
+                }
+                true
             }
         }
 
